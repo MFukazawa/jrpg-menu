@@ -64,6 +64,22 @@
           }
         },
         {
+          "id": "mywork",
+          "type": "block",
+          "hidden": true,
+          "size": {
+            "px": 380
+          },
+          "min": 300,
+          "max": 560,
+          "content": {
+            "mod": "jrpg-menu",
+            "props": {
+              "role": "mywork"
+            }
+          }
+        },
+        {
           "id": "main",
           "type": "block",
           "content": {

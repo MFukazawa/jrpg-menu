@@ -9,6 +9,8 @@ import {
   closeOverlay,
   playSound,
   checking,
+  shared,
+  setShared,
   exec,
   appHome,
   window as appWindow,
@@ -32,7 +34,8 @@ const CMD_ROW = 32;
 
 const COMMANDS = [
   ["Agents", null],
-  ["Reviews", () => run("layout.toggle", { id: "reviews" })],
+  ["Reviews", () => panel("reviews")],
+  ["My Work", () => panel("mywork")],
   ["New Tab", () => run("tab.new", {})],
   ["Split", () => run("pane.split", { direction: "right" })],
   ["Zoom", () => run("pane.zoom", {})],
@@ -54,6 +57,11 @@ function hero(address) {
     cast.set(address, order.find((slot) => !used.has(slot)) ?? order[0]);
   }
   return cast.get(address);
+}
+
+function panel(id) {
+  setShared(`jrpg-menu.refresh.${id}`, Date.now());
+  run("layout.toggle", { id });
 }
 
 function pull(terminals, place, cx) {
@@ -578,12 +586,28 @@ const REVIEW_STATE = {
   waiting: ["Waiting", DIM],
 };
 
+const MY_STATE = {
+  approved: ["Approved", "#80f080"],
+  changes: ["Changes", "#f88870"],
+  commented: ["Commented", CYAN],
+  unreviewed: ["Unreviewed", "#f8d870"],
+};
+const CI_STATE = {
+  pass: ["CI ok", "#80f080"],
+  fail: ["CI fail", "#f88870"],
+  running: ["CI ...", "#f8d870"],
+  none: ["", DIM],
+};
+
 class Reviews {
-  init(_p, cx) {
+  init(p, cx) {
+    this.mine = p.role === "mywork";
+    this.key = `jrpg-menu.refresh.${p.role}`;
+    this.seen = shared(this.key) ?? 0;
     this.data = null;
     this.error = null;
     this.load(cx);
-    cx.timer.every(300000, (cx) => this.load(cx));
+    cx.timer.every(120000, (cx) => this.load(cx));
   }
 
   load(cx) {
@@ -592,7 +616,7 @@ class Reviews {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("python3", [`${appHome()}/${HOME}/reviews.py`], { timeout: 40000 });
+        const r = await exec("python3", [`${appHome()}/${HOME}/reviews.py`, this.mine ? "mine" : "review"], { timeout: 40000 });
         const d = JSON.parse(r.stdout || "{}");
         this.error = d.error ?? null;
         if (!d.error) this.data = d;
@@ -639,7 +663,32 @@ class Reviews {
     ]);
   }
 
-  render() {
+  myPr(p) {
+    const [label, color] = p.draft ? ["Draft", DIM] : MY_STATE[p.state];
+    const [ci, ciColor] = CI_STATE[p.ci];
+    const who = p.by && !p.draft ? clip(p.by, 14) : p.state === "unreviewed" && !p.draft ? `for ${p.open}` : "";
+    return this.row(`mine-${p.repo}-${p.number}`, p.url, [
+      txt(clip(p.title, 30), 10),
+      h_flex()
+        .gap(10)
+        .child(txt(`#${p.number}`, 10, DIM))
+        .child(txt(`open ${p.open}`, 10, WHITE))
+        .child(txt(ci, 10, ciColor)),
+      h_flex()
+        .gap(10)
+        .child(txt(label, 10, color))
+        .child(txt(who, 10, p.by ? CYAN : color))
+        .child(txt(`+${p.plus}`, 10, "#80f080"))
+        .child(txt(`-${p.minus}`, 10, "#f88870")),
+    ]);
+  }
+
+  render(cx) {
+    const asked = shared(this.key) ?? 0;
+    if (asked > this.seen) {
+      this.seen = asked;
+      cx.timer.after(1, (cx) => this.load(cx));
+    }
     const prs = this.data?.prs ?? [];
     const bumps = this.data?.bumps;
     const head = h_flex()
@@ -653,12 +702,12 @@ class Reviews {
         sfx("confirm");
         this.load(cx);
       })
-      .child(txt("Reviews", 14))
+      .child(txt(this.mine ? "My Work" : "Reviews", 14))
       .child(txt(this.loading ? "..." : String(prs.length + (bumps?.count ? 1 : 0)), 12, CYAN));
     const body = v_flex().gap(2);
     if (this.error) body.child(div().p(10).child(txt(clip(this.error, 30), 10, "#f88870")));
-    else if (this.data && !prs.length && !bumps?.count) body.child(div().p(10).child(txt("Nothing to review.", 10, DIM)));
-    body.children(prs.map((p) => this.pr(p)));
+    else if (this.data && !prs.length && !bumps?.count) body.child(div().p(10).child(txt(this.mine ? "No open PRs." : "Nothing to review.", 10, DIM)));
+    body.children(prs.map((p) => (this.mine ? this.myPr(p) : this.pr(p))));
     if (bumps?.count)
       body.child(
         this.row("pr-bumps", bumps.url, [
@@ -675,7 +724,7 @@ class Reviews {
 export default class JrpgMenu extends View {
   init(p, cx) {
     const pr = props() ?? p ?? {};
-    this.role = pr.role === "bar" ? new Bar() : pr.role === "reviews" ? new Reviews() : new Menu();
+    this.role = pr.role === "bar" ? new Bar() : pr.role === "reviews" || pr.role === "mywork" ? new Reviews() : new Menu();
     this.role.init(pr, cx);
   }
 
