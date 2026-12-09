@@ -145,7 +145,7 @@ function txt(s, size = 14, color = WHITE) {
 
 const hand = () => image(`${HOME}/art/cursor.png`).w(32).h(20).flex_none();
 
-function cursor(id, top, state) {
+function cursor(id, top, state, left = 10) {
   if (state === "off") return div();
   let h = hand().absolute().top(0);
   h =
@@ -155,7 +155,7 @@ function cursor(id, top, state) {
   return div()
     .id(id)
     .absolute()
-    .left(10)
+    .left(left)
     .top(top)
     .w(40)
     .h(20)
@@ -184,11 +184,10 @@ class Bar {
         stop(
           h_flex()
             .id(`tab-${t.id}`)
+            .relative()
             .flex_none()
             .h(34)
-            .min_w(72)
-            .px(14)
-            .gap(8)
+            .w(88)
             .items_center()
             .justify_center()
             .cursor_pointer()
@@ -211,7 +210,7 @@ class Bar {
               pull(terminals, e.modifiers?.shift ? "down" : "right", cx);
             })
             .when(t.active, (el) =>
-              el.child(image(`${HOME}/art/cursor.png`).w(22).h(14).flex_none()),
+              el.child(image(`${HOME}/art/cursor.png`).w(22).h(14).absolute().left(4).top(10)),
             )
             .child(
               image(`${HOME}/art/boss-${[...t.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0) % BOSSES}.png`)
@@ -395,7 +394,7 @@ class Menu {
     const row = h_flex()
       .id(`member-${a.address}`)
       .h(ROW)
-      .pl(this.side ? 44 : 58)
+      .pl(this.side ? 30 : 58)
       .pr(this.side ? 4 : 16)
       .gap(this.side ? 10 : 14)
       .items_center()
@@ -466,7 +465,7 @@ class Menu {
       ? v_flex()
           .relative()
           .children(rows)
-          .child(cursor("party-cursor", (this.pi - start) * ROW + (ROW - 20) / 2, this.col === "party" ? "on" : "off"))
+          .child(cursor("party-cursor", (this.pi - start) * ROW + (ROW - 20) / 2, this.col === "party" ? "on" : "off", this.side ? 2 : 10))
       : div().p(24).child(txt("No agents.", 12, DIM));
     const inner = v_flex().relative().size_full().p(14);
     if (this.side) return win(inner.id("party-scroll").overflow_y_scrollbar().child(body)).flex_1().min_h(0);
