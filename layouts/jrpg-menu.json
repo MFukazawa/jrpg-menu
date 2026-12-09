@@ -48,6 +48,22 @@
       "gap": 6,
       "children": [
         {
+          "id": "reviews",
+          "type": "block",
+          "hidden": true,
+          "size": {
+            "px": 380
+          },
+          "min": 300,
+          "max": 560,
+          "content": {
+            "mod": "jrpg-menu",
+            "props": {
+              "role": "reviews"
+            }
+          }
+        },
+        {
           "id": "main",
           "type": "block",
           "content": {

@@ -17,7 +17,7 @@ PARTIALS = {
     "bell": [(1, 1.0), (2, 0.4), (2.76, 0.25), (5.4, 0.1)],
     "buzz": [(k, 1 / k) for k in range(1, 9)],
 }
-GAIN = {"move": -6}
+GAIN = {"move": -12, "confirm": -6, "cancel": -6, "error": -6, "open": -6}
 
 SOUNDS = {
     "move": (0.16, [(0.0, 1320, 0.018, 0.5, "soft")]),

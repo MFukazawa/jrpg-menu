@@ -32,10 +32,10 @@ const CMD_ROW = 32;
 
 const COMMANDS = [
   ["Agents", null],
+  ["Reviews", () => run("layout.toggle", { id: "reviews" })],
   ["New Tab", () => run("tab.new", {})],
   ["Split", () => run("pane.split", { direction: "right" })],
   ["Zoom", () => run("pane.zoom", {})],
-  ["Spaces", () => run("space.next", {})],
   ["Palette", () => run("app.palette", {})],
   ["Config", () => run("app.settings", {})],
 ];
@@ -199,7 +199,12 @@ class Bar {
               sfx("move");
               run("tab.select", { id: t.id });
             })
-            .tooltip("Right-click: pull into a split (Shift: below)")
+            .tooltip("Right-click: pull into a split (Shift: below). Middle-click: close")
+            .on_mouse_down("middle", (_e, cx) => {
+              cx.stop_propagation();
+              sfx("cancel");
+              run("tab.close", { id: t.id });
+            })
             .on_mouse_down("right", (e, cx) => {
               cx.stop_propagation();
               const terminals = t.active ? [] : panes().filter((x) => x.tab === t.id && x.terminal).map((x) => x.terminal);
@@ -375,9 +380,9 @@ class Menu {
     if (a.status === "done") return swap("stand", "up", 640);
     if (a.status === "working")
       return stage
-        .child(art("walk2").loop("opacity", { from: -10, to: 10, period: 280, easing: "linear" }))
-        .child(art("walk").loop("opacity", { from: 10, to: -30, period: 560, easing: "linear" }))
-        .child(art("walk3").loop("opacity", { from: -30, to: 10, period: 560, easing: "linear" }));
+        .child(art("walk2").loop("opacity", { from: -1000, to: 1000, period: 280, easing: "linear" }))
+        .child(art("walk").loop("opacity", { from: 1000, to: -3000, period: 560, easing: "linear" }))
+        .child(art("walk3").loop("opacity", { from: -3000, to: 1000, period: 560, easing: "linear" }));
     return stage.child(art("stand"));
   }
 
@@ -568,10 +573,110 @@ class Menu {
   }
 }
 
+const REVIEW_STATE = {
+  approved: ["Approved", "#80f080"],
+  changes: ["Changes", "#f88870"],
+  waiting: ["Waiting", DIM],
+};
+
+class Reviews {
+  init(_p, cx) {
+    this.data = null;
+    this.error = null;
+    this.load(cx);
+    cx.timer.every(300000, (cx) => this.load(cx));
+  }
+
+  load(cx) {
+    if (checking() || this.loading) return;
+    this.loading = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("python3", [`${appHome()}/${HOME}/reviews.py`], { timeout: 40000 });
+        const d = JSON.parse(r.stdout || "{}");
+        this.error = d.error ?? null;
+        if (!d.error) this.data = d;
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      }
+      this.loading = false;
+      cx.notify();
+    });
+  }
+
+  row(id, url, lines) {
+    return v_flex()
+      .id(id)
+      .w_full()
+      .px(10)
+      .py(8)
+      .gap(5)
+      .cursor_pointer()
+      .rounded(4)
+      .hover((st) => st.bg("#ffffff18"))
+      .on_hover((over) => over && sfx("move"))
+      .on_click((_e, cx) => {
+        sfx("confirm");
+        cx.open_url(url);
+      })
+      .children(lines);
+  }
+
+  pr(p) {
+    const [label, color] = REVIEW_STATE[p.state];
+    return this.row(`pr-${p.repo}-${p.number}`, p.url, [
+      txt(clip(p.title, 30), 10),
+      h_flex()
+        .gap(10)
+        .child(txt(`#${p.number}`, 10, DIM))
+        .child(txt(clip(p.author, 16), 10, CYAN)),
+      h_flex()
+        .gap(10)
+        .child(txt(`${p.days}d`, 10, p.days >= 7 ? "#f8d870" : WHITE))
+        .child(txt(`+${p.plus}`, 10, "#80f080"))
+        .child(txt(`-${p.minus}`, 10, "#f88870"))
+        .child(txt(p.draft ? "Draft" : label, 10, p.draft ? DIM : color)),
+    ]);
+  }
+
+  render() {
+    const prs = this.data?.prs ?? [];
+    const bumps = this.data?.bumps;
+    const head = h_flex()
+      .id("reviews-head")
+      .justify_between()
+      .items_center()
+      .px(10)
+      .pb(8)
+      .cursor_pointer()
+      .on_click((_e, cx) => {
+        sfx("confirm");
+        this.load(cx);
+      })
+      .child(txt("Reviews", 14))
+      .child(txt(this.loading ? "..." : String(prs.length + (bumps?.count ? 1 : 0)), 12, CYAN));
+    const body = v_flex().gap(2);
+    if (this.error) body.child(div().p(10).child(txt(clip(this.error, 30), 10, "#f88870")));
+    else if (this.data && !prs.length && !bumps?.count) body.child(div().p(10).child(txt("Nothing to review.", 10, DIM)));
+    body.children(prs.map((p) => this.pr(p)));
+    if (bumps?.count)
+      body.child(
+        this.row("pr-bumps", bumps.url, [
+          txt(`${bumps.count} dep bumps`, 10),
+          txt(`Renovate · ${bumps.approved} approved`, 10, DIM),
+        ]),
+      );
+    return win(
+      v_flex().size_full().p(14).child(head).child(div().id("reviews-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(body)),
+    ).size_full();
+  }
+}
+
 export default class JrpgMenu extends View {
   init(p, cx) {
     const pr = props() ?? p ?? {};
-    this.role = pr.role === "bar" ? new Bar() : new Menu();
+    this.role = pr.role === "bar" ? new Bar() : pr.role === "reviews" ? new Reviews() : new Menu();
     this.role.init(pr, cx);
   }
 
