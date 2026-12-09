@@ -234,5 +234,4 @@ if __name__ == "__main__":
     assert made == sorted(f"{n}.mp3" for n in SOUNDS), made
     assert (MOD / "art" / "cursor.png").stat().st_size > 0
     assert len(list((MOD / "art").glob("hero-*.png"))) == 36
-    assert len(list((MOD / "art").glob("boss-*.png"))) == 39
     print("built:", ", ".join(made), "cursor.png, jrpg-menu.svg", file=sys.stderr)

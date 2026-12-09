@@ -1,2 +1,8 @@
 .DS_Store
 __pycache__/
+sheets/
+bosses/
+sounds/
+cursor.*
+mods/jrpg-menu/art/
+mods/jrpg-menu/sfx/
