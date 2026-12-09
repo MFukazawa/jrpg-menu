@@ -2,6 +2,8 @@
 
 A Final Fantasy VI–style layout for Herdr: blue gradient windows, a party sidebar where each agent is a character sprite (walking while it works, victory pose when done, KO'd when blocked), boss sprites on the tabs, and menu sounds.
 
+![jrpg-menu running in Herdr](screenshot.png)
+
 ## Install
 
 ```sh
