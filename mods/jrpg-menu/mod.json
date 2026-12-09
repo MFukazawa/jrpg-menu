@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Menu",
+  "overlay": { "kind": "dialog", "width": 900, "height": 600, "frame": "none" }
+}

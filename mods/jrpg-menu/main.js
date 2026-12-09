@@ -1,0 +1,585 @@
+import { View, div, image, PathBuilder, Background } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import {
+  agents,
+  spaces,
+  panes,
+  props,
+  run,
+  closeOverlay,
+  playSound,
+  checking,
+  exec,
+  appHome,
+  window as appWindow,
+} from "herdr";
+
+const HOME = "mods/jrpg-menu";
+const FONT = "Press Start 2P";
+const BOSSES = 39;
+const WHITE = "#f8f8f8";
+const DIM = "#a8a8d0";
+const CYAN = "#78e0f8";
+const STATUS = {
+  working: ["Working", "#78e088"],
+  blocked: ["Blocked!", "#f87868"],
+  done: ["Done", "#f8d858"],
+  idle: ["Idle", "#b8b8d8"],
+};
+const ROW = 84;
+const PARTY_ROWS = 6;
+const CMD_ROW = 32;
+
+const COMMANDS = [
+  ["Agents", null],
+  ["New Tab", () => run("tab.new", {})],
+  ["Split", () => run("pane.split", { direction: "right" })],
+  ["Zoom", () => run("pane.zoom", {})],
+  ["Spaces", () => run("space.next", {})],
+  ["Palette", () => run("app.palette", {})],
+  ["Config", () => run("app.settings", {})],
+];
+
+const HEROES = 6;
+const cast = new Map();
+
+function hero(address) {
+  const live = new Set(agents().map((a) => a.address));
+  for (const known of cast.keys()) if (!live.has(known)) cast.delete(known);
+  if (!cast.has(address)) {
+    let h = 0;
+    for (const ch of address) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const used = new Set(cast.values());
+    const order = Array.from({ length: HEROES }, (_, i) => (h + i) % HEROES);
+    cast.set(address, order.find((slot) => !used.has(slot)) ?? order[0]);
+  }
+  return cast.get(address);
+}
+
+function pull(terminals, place, cx) {
+  if (!terminals.length) return sfx("error");
+  sfx("confirm");
+  for (const terminal of terminals) run("terminal.park", { terminal });
+  cx.timer.after(350, () => {
+    for (const terminal of terminals) run("terminal.keep", { terminal, place });
+  });
+}
+
+const sfx = (name) => {
+  if (!checking()) playSound(`${HOME}/sfx/${name}.mp3`);
+};
+const clip = (s, n) => {
+  const t = String(s ?? "");
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+const pad2 = (n) => String(n).padStart(2, "0");
+const clock = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const elapsed = (since, now) => {
+  if (!since) return "--:--";
+  const m = Math.max(0, Math.floor((now - since) / 60000));
+  return `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+};
+
+const rect = () =>
+  PathBuilder.fill()
+    .move_to("0%", "0%")
+    .line_to("100%", "0%")
+    .line_to("100%", "100%")
+    .line_to("0%", "100%")
+    .close()
+    .build();
+const edge = (inset, width, color, radius) =>
+  div()
+    .absolute()
+    .top(inset)
+    .left(inset)
+    .right(inset)
+    .bottom(inset)
+    .rounded(radius)
+    .border(width)
+    .border_color(color);
+
+function win(content) {
+  return div()
+    .relative()
+    .child(
+      div()
+        .absolute()
+        .top(3)
+        .left(3)
+        .right(3)
+        .bottom(3)
+        .child(
+          globalThis.window
+            .paint_path(
+              rect(),
+              Background.linear_gradient(180, "#6060e0", "#000058"),
+            )
+            .absolute()
+            .top(0)
+            .left(0)
+            .size_full(),
+        ),
+    )
+    .child(edge(0, 1, "#101030", 8))
+    .child(edge(1, 3, "#f4f4f4", 7))
+    .child(edge(4, 1, "#6c6c94", 4))
+    .child(content);
+}
+
+function txt(s, size = 14, color = WHITE) {
+  const text = String(s ?? "");
+  const off = size >= 14 ? 2 : 1;
+  return div()
+    .relative()
+    .flex_none()
+    .font_family(FONT)
+    .text_size(size)
+    .line_height(1.3)
+    .whitespace_nowrap()
+    .child(
+      div().absolute().left(off).top(off).text_color("#000020").child(text),
+    )
+    .child(div().relative().text_color(color).child(text));
+}
+
+const hand = () => image(`${HOME}/art/cursor.png`).w(32).h(20).flex_none();
+
+function cursor(id, top, state) {
+  if (state === "off") return div();
+  let h = hand().absolute().top(0);
+  h =
+    state === "held"
+      ? h.left(0).loop("opacity", { from: 0.15, to: 1, period: 260 })
+      : h.loop("left", { from: 0, to: 4, period: 520 });
+  return div()
+    .id(id)
+    .absolute()
+    .left(10)
+    .top(top)
+    .w(40)
+    .h(20)
+    .transition("top", { duration: 70, easing: "ease-out" })
+    .child(h);
+}
+
+class Bar {
+  init(_p, cx) {
+    this.now = new Date();
+    cx.timer.every(20000, (cx) => {
+      this.now = new Date();
+      cx.notify();
+    });
+  }
+
+  render() {
+    const space = spaces().find((s) => s.active);
+    const w = appWindow();
+    const mac = (w?.platform ?? "macos") === "macos" && !w?.fullscreen;
+    const stop = (el) =>
+      el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+    const tabs = (space?.tabs ?? [])
+      .filter((t) => !t.settled || t.active)
+      .map((t) =>
+        stop(
+          h_flex()
+            .id(`tab-${t.id}`)
+            .flex_none()
+            .h(34)
+            .min_w(72)
+            .px(14)
+            .gap(8)
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .rounded(4)
+            .bg(t.active ? "#ffffff20" : "#00000030")
+            .hover((s) => s.bg("#ffffff38"))
+            .on_click(() => {
+              sfx("move");
+              run("tab.select", { id: t.id });
+            })
+            .tooltip("Right-click: pull into a split (Shift: below)")
+            .on_mouse_down("right", (e, cx) => {
+              cx.stop_propagation();
+              const terminals = t.active ? [] : panes().filter((x) => x.tab === t.id && x.terminal).map((x) => x.terminal);
+              pull(terminals, e.modifiers?.shift ? "down" : "right", cx);
+            })
+            .when(t.active, (el) =>
+              el.child(image(`${HOME}/art/cursor.png`).w(22).h(14).flex_none()),
+            )
+            .child(
+              image(`${HOME}/art/boss-${[...t.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0) % BOSSES}.png`)
+                .size(30)
+                .flex_none()
+                .opacity(t.active ? 1 : 0.7),
+            ),
+        ),
+      );
+    return win(
+      h_flex()
+        .relative()
+        .size_full()
+        .pl(mac ? 84 : 14)
+        .pr(14)
+        .gap(12)
+        .items_center()
+        .child(txt(clip(space?.name ?? "No space", 18), 12, CYAN))
+        .child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(4)
+            .items_center()
+            .overflow_hidden()
+            .children(tabs),
+        )
+        .child(
+          stop(
+            h_flex()
+              .id("menu-button")
+              .flex_none()
+              .h(28)
+              .px(8)
+              .items_center()
+              .cursor_pointer()
+              .rounded(4)
+              .hover((s) => s.bg("#ffffff18"))
+              .on_click(() => run("mod.open", { name: "jrpg-menu" }))
+              .child(txt("Menu", 10)),
+          ),
+        )
+        .child(txt(clock(this.now), 12)),
+    ).size_full();
+  }
+}
+
+class Menu {
+  init(p, cx) {
+    this.side = p.role === "side";
+    this.cmds = this.side ? COMMANDS.slice(1) : COMMANDS;
+    this.col = this.side ? "party" : "cmd";
+    this.ci = 0;
+    this.pi = Math.max(
+      0,
+      agents().findIndex((a) => a.focused),
+    );
+    this.shown = this.side;
+    this.closing = false;
+    this.models = {};
+    const lookup = (cx) => {
+      if (checking() || appWindow()?.visible === false) return;
+      cx.spawn(async (cx) => {
+        try {
+          const r = await exec("python3", [`${appHome()}/${HOME}/model.py`], { timeout: 20000 });
+          this.models = JSON.parse(r.stdout || "{}");
+          cx.notify();
+        } catch {}
+      });
+    };
+    lookup(cx);
+    let known = "";
+    let ticks = 0;
+    cx.timer.every(2000, (cx) => {
+      const now = agents().map((a) => a.address).join();
+      ticks += 1;
+      if (now === known && ticks % 8) return;
+      known = now;
+      lookup(cx);
+    });
+    this.now = new Date();
+    this.handle = cx.focus_handle();
+    if (!this.side) {
+      this.handle.focus();
+      sfx("open");
+      cx.timer.after(30, (cx) => {
+        this.shown = true;
+        this.handle.focus();
+        cx.notify();
+      });
+    }
+    cx.timer.every(20000, (cx) => {
+      this.now = new Date();
+      cx.notify();
+    });
+  }
+
+  close() {
+    if (!this.closing && !this.side) sfx("cancel");
+  }
+
+  leave(sound, then) {
+    this.closing = true;
+    sfx(sound);
+    const id = props()?.overlay;
+    if (id) closeOverlay(id);
+    then?.();
+  }
+
+  move(by) {
+    const party = this.col === "party";
+    const n = party ? agents().length : this.cmds.length;
+    if (!n) return;
+    const next = ((party ? this.pi : this.ci) + by + n) % n;
+    if (party) this.pi = next;
+    else this.ci = next;
+    sfx("move");
+  }
+
+  confirm() {
+    if (this.col === "party") {
+      const a = agents()[this.pi];
+      if (!a) return sfx("error");
+      return this.leave("confirm", () =>
+        run("agent.focus", { terminal: a.address }),
+      );
+    }
+    const action = this.cmds[this.ci][1];
+    if (action) return this.leave("confirm", action);
+    if (!agents().length) return sfx("error");
+    this.col = "party";
+    this.pi = Math.min(this.pi, agents().length - 1);
+    sfx("confirm");
+  }
+
+  back() {
+    if (this.col === "party") {
+      this.col = "cmd";
+      return sfx("cancel");
+    }
+    this.leave("cancel");
+  }
+
+  key(e, cx) {
+    const k = e.key;
+    if (k === "up" || k === "k") this.move(-1);
+    else if (k === "down" || k === "j") this.move(1);
+    else if (k === "enter" || k === "space" || k === "right" || k === "l")
+      this.confirm();
+    else if (k === "escape" || k === "backspace" || k === "left" || k === "h")
+      this.back();
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  portrait(a) {
+    const h = hero(a.address);
+    const art = (pose) => image(`${HOME}/art/hero-${h}-${pose}.png`).absolute().left(0).top(0).size(72);
+    const stage = div().relative().flex_none().size(72);
+    const swap = (first, second, period) =>
+      stage
+        .child(art(second).loop("opacity", { from: 7, to: -6, period, easing: "linear" }))
+        .child(art(first).loop("opacity", { from: -6, to: 7, period, easing: "linear" }));
+    if (a.status === "blocked") return stage.child(art("ko"));
+    if (a.status === "done") return swap("stand", "up", 640);
+    if (a.status === "working")
+      return stage
+        .child(art("walk2").loop("opacity", { from: -10, to: 10, period: 280, easing: "linear" }))
+        .child(art("walk").loop("opacity", { from: 10, to: -30, period: 560, easing: "linear" }))
+        .child(art("walk3").loop("opacity", { from: -30, to: 10, period: 560, easing: "linear" }));
+    return stage.child(art("stand"));
+  }
+
+  member(a, i) {
+    const [word, color] = STATUS[a.status] ?? STATUS.idle;
+    const name = a.pane_name || a.title || a.tab_name || a.program?.name;
+    let status = txt(word, this.side ? 10 : 12, color);
+    if (a.status === "blocked") status = status.loop("opacity", { from: 0.3, to: 1, period: 520 });
+    const time = txt(elapsed(a.since, this.now.getTime()), this.side ? 10 : 12);
+    const row = h_flex()
+      .id(`member-${a.address}`)
+      .h(ROW)
+      .pl(this.side ? 44 : 58)
+      .pr(this.side ? 4 : 16)
+      .gap(this.side ? 10 : 14)
+      .items_center()
+      .cursor_pointer()
+      .on_hover((over, cx) => {
+        if (!over || (this.col === "party" && this.pi === i)) return;
+        this.col = "party";
+        this.pi = i;
+        sfx("move");
+        cx.notify();
+      })
+      .on_click((_e, cx) => {
+        this.col = "party";
+        this.pi = i;
+        this.confirm();
+        cx.notify();
+      })
+      .on_mouse_down("right", (e, cx) => {
+        cx.stop_propagation();
+        const here = spaces().find((x) => x.active)?.tabs.find((x) => x.active)?.id;
+        if (a.tab !== here) return pull([a.address], e.modifiers?.shift ? "down" : "right", cx);
+        const alone = panes().filter((x) => x.tab === here && x.terminal).length < 2;
+        pull(alone ? [] : [a.address], "tab", cx);
+      })
+      .child(this.portrait(a));
+    if (this.side)
+      return row.child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(8)
+          .overflow_hidden()
+          .child(txt(clip(name, 13), 12))
+          .child(txt(clip(this.models[a.address] ?? a.program?.name ?? "Agent", 16), 10, CYAN))
+          .child(h_flex().gap(10).child(status).child(time)),
+      );
+    return row
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(8)
+          .overflow_hidden()
+          .child(txt(clip(name, 22), 14))
+          .child(
+            h_flex()
+              .gap(16)
+              .child(txt(clip(this.models[a.address] ?? a.program?.name ?? "Agent", 14), 10, CYAN))
+              .child(txt(clip(a.space_name, 14), 10, DIM)),
+          ),
+      )
+      .child(
+        v_flex()
+          .flex_none()
+          .w(150)
+          .gap(8)
+          .child(h_flex().justify_between().child(txt("ST", 10, CYAN)).child(status))
+          .child(h_flex().justify_between().child(txt("TM", 10, CYAN)).child(time)),
+      );
+  }
+
+  party(all) {
+    const start = this.side
+      ? 0
+      : Math.min(Math.max(0, this.pi - PARTY_ROWS + 1), Math.max(0, all.length - PARTY_ROWS));
+    const rows = (this.side ? all : all.slice(start, start + PARTY_ROWS)).map((a, i) => this.member(a, start + i));
+    const body = all.length
+      ? v_flex()
+          .relative()
+          .children(rows)
+          .child(cursor("party-cursor", (this.pi - start) * ROW + (ROW - 20) / 2, this.col === "party" ? "on" : "off"))
+      : div().p(24).child(txt("No agents.", 12, DIM));
+    const inner = v_flex().relative().size_full().p(14);
+    if (this.side) return win(inner.id("party-scroll").overflow_y_scrollbar().child(body)).flex_1().min_h(0);
+    return win(inner.overflow_hidden().child(body)).flex_1().min_w(0).h_full();
+  }
+
+  commands() {
+    const rows = this.cmds.map(([label], i) =>
+      h_flex()
+        .id(`cmd-${i}`)
+        .h(CMD_ROW)
+        .pl(50)
+        .items_center()
+        .cursor_pointer()
+        .on_hover((over, cx) => {
+          if (!over || (this.col === "cmd" && this.ci === i)) return;
+          this.col = "cmd";
+          this.ci = i;
+          sfx("move");
+          cx.notify();
+        })
+        .on_click((_e, cx) => {
+          this.col = "cmd";
+          this.ci = i;
+          this.confirm();
+          cx.notify();
+        })
+        .child(txt(label, 14)),
+    );
+    return win(
+      v_flex()
+        .relative()
+        .p(14)
+        .child(
+          v_flex()
+            .relative()
+            .children(rows)
+            .child(
+              cursor(
+                "cmd-cursor",
+                this.ci * CMD_ROW + (CMD_ROW - 20) / 2,
+                this.col === "cmd" ? "on" : "held",
+              ),
+            ),
+        ),
+    );
+  }
+
+  stat(label, value) {
+    return h_flex()
+      .justify_between()
+      .items_center()
+      .child(txt(label, 10, CYAN))
+      .child(txt(value, 14));
+  }
+
+  render() {
+    const all = agents();
+    const space = spaces().find((s) => s.active);
+    const waiting = all.filter((a) => a.status === "blocked").length;
+    if (this.side) return v_flex().id("jrpg-side").size_full().gap(6).child(this.party(all)).child(this.commands());
+    return h_flex()
+      .id("jrpg-menu")
+      .size_full()
+      .gap(6)
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .opacity(this.shown ? 1 : 0)
+      .transition("opacity", { duration: 160, easing: "ease-out" })
+      .child(this.party(all))
+      .child(
+        v_flex()
+          .flex_none()
+          .w(260)
+          .h_full()
+          .gap(6)
+          .child(this.commands())
+          .child(
+            win(
+              v_flex()
+                .relative()
+                .p(18)
+                .gap(8)
+                .child(txt("Space", 10, CYAN))
+                .child(txt(clip(space?.name ?? "None", 15), 12)),
+            ),
+          )
+          .child(
+            win(
+              v_flex()
+                .relative()
+                .size_full()
+                .p(18)
+                .gap(12)
+                .child(this.stat("Time", clock(this.now)))
+                .child(this.stat("Agents", all.length))
+                .child(this.stat("Tabs", space?.tabs.length ?? 0))
+                .child(this.stat("Waiting", waiting)),
+            )
+              .flex_1()
+              .min_h(0),
+          ),
+      );
+  }
+}
+
+export default class JrpgMenu extends View {
+  init(p, cx) {
+    const pr = props() ?? p ?? {};
+    this.role = pr.role === "bar" ? new Bar() : new Menu();
+    this.role.init(pr, cx);
+  }
+
+  close() {
+    this.role.close?.();
+  }
+
+  render(cx) {
+    return this.role.render(cx);
+  }
+}

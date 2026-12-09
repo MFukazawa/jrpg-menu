@@ -1,0 +1,6 @@
+{
+  "layout:jrpg-menu": {
+    "ctrl-shift-m": "mod.open:jrpg-menu",
+    "ctrl-shift-b": "layout.toggle:party"
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "id": "root",
+  "type": "column",
+  "title": "JRPG Menu",
+  "titlebar": "none",
+  "traffic_lights": [
+    14,
+    18
+  ],
+  "theme": "jrpg-menu",
+  "ui_font": "Press Start 2P",
+  "terminal_padding": [
+    10,
+    8
+  ],
+  "preview": "layouts/jrpg-menu.svg",
+  "background": {
+    "gradient": [
+      "#30309c",
+      "#000030"
+    ],
+    "angle": 180
+  },
+  "padding": [
+    6,
+    6
+  ],
+  "gap": 6,
+  "resizable": false,
+  "children": [
+    {
+      "id": "bar",
+      "type": "block",
+      "size": {
+        "px": 44
+      },
+      "window_drag": true,
+      "content": {
+        "mod": "jrpg-menu",
+        "props": {
+          "role": "bar"
+        }
+      }
+    },
+    {
+      "id": "work",
+      "type": "row",
+      "gap": 6,
+      "children": [
+        {
+          "id": "main",
+          "type": "block",
+          "content": {
+            "tab": "active",
+            "pane": {
+              "border": {
+                "width": 3,
+                "color": "#7c7cb0"
+              },
+              "focus": {
+                "width": 3,
+                "color": "#f4f4f4"
+              },
+              "radius": 6,
+              "gap": 6,
+              "lone": true
+            }
+          },
+          "background": {
+            "gradient": [
+              "#6060e0",
+              "#000058"
+            ],
+            "angle": 180
+          }
+        },
+        {
+          "id": "party",
+          "type": "block",
+          "size": {
+            "px": 340
+          },
+          "min": 280,
+          "max": 520,
+          "content": {
+            "mod": "jrpg-menu",
+            "props": {
+              "role": "side"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "terminal_opacity": 0
+}
