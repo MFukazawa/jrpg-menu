@@ -55,23 +55,11 @@ const TIPS = {
   GP: "Today's spend at API prices, in US dollars, across every Claude session",
 };
 const HEROES = 6;
+const hash = (s) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0);
 const fatal = (m) => !!m && m.hp < m.max / 8;
 const SLEEP_AFTER = 1800000;
 const SLOW_AFTER = 600000;
 const POISON = "#98e070";
-const cast = new Map();
-
-function hero(address) {
-  const live = new Set(agents().map((a) => a.address));
-  for (const known of cast.keys()) if (!live.has(known)) cast.delete(known);
-  if (!cast.has(address)) {
-    const h = Math.floor(Math.random() * HEROES);
-    const used = new Set(cast.values());
-    const order = Array.from({ length: HEROES }, (_, i) => (h + i) % HEROES);
-    cast.set(address, order.find((slot) => !used.has(slot)) ?? order[0]);
-  }
-  return cast.get(address);
-}
 
 function panel(id) {
   setShared(`jrpg-menu.refresh.${id}`, Date.now());
@@ -235,7 +223,7 @@ class Bar {
               el.child(image(`${HOME}/art/cursor.png`).w(22).h(14).absolute().left(4).top(10)),
             )
             .child(
-              image(`${HOME}/art/boss-${[...t.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0) % BOSSES}.png`)
+              image(`${HOME}/art/boss-${hash(t.id) % BOSSES}.png`)
                 .size(30)
                 .flex_none()
                 .opacity(t.active ? 1 : 0.7),
@@ -300,6 +288,7 @@ class Menu {
           const r = await exec("python3", [`${appHome()}/${HOME}/model.py`], { timeout: 20000 });
           const d = JSON.parse(r.stdout || "{}");
           this.models = d.agents ?? {};
+          this.sessions = d.sessions ?? {};
           this.gp = d.gp;
           cx.notify();
         } catch {}
@@ -433,8 +422,20 @@ class Menu {
       .when(ail.confuse, (el) => el.child(fx("confuse", -14)));
   }
 
+  cast(all) {
+    const used = new Set();
+    const cast = new Map();
+    for (const a of all) {
+      let h = hash(this.sessions?.[a.address] ?? a.address) % HEROES;
+      while (used.has(h) && used.size < HEROES) h = (h + 1) % HEROES;
+      used.add(h);
+      cast.set(a.address, h);
+    }
+    return cast;
+  }
+
   pose(a, ail) {
-    const h = hero(a.address);
+    const h = this.heroes?.get(a.address) ?? 0;
     const art = (pose) => image(`${HOME}/art/hero-${h}-${pose}.png`).absolute().left(0).top(0).size(72);
     const stage = div().relative().flex_none().size(72);
     const swap = (first, second, period) =>
@@ -622,6 +623,7 @@ class Menu {
 
   render() {
     const all = agents();
+    this.heroes = this.cast(all);
     if (this.side)
       return v_flex()
         .id("jrpg-side")

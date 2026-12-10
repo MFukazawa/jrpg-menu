@@ -100,9 +100,15 @@ def compactions(path, cache):
     return count
 
 
-def stats(pid, cache):
+def session_of(pid):
     try:
-        session = json.load(open(f"{HOME}/sessions/{pid}.json"))["sessionId"]
+        return json.load(open(f"{HOME}/sessions/{pid}.json"))["sessionId"]
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def stats(session, cache):
+    try:
         path = glob.glob(f"{HOME}/projects/*/{session}.jsonl")[0]
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - 400_000))
@@ -137,13 +143,17 @@ def hc(*args):
 
 if __name__ == "__main__":
     out = {}
+    sessions = {}
     cache = load(CACHE)
     spent = load(SPEND)
     for t in hc("ls").get("terminals", []):
         if t.get("agent") != "claude-code":
             continue
         pid = (hc("get", t["address"]).get("foreground") or {}).get("pid")
-        found = stats(pid, cache) if pid else None
+        session = session_of(pid) if pid else None
+        if session:
+            sessions[t["address"]] = session
+        found = stats(session, cache) if session else None
         if found:
             out[t["address"]] = {**found, "turns": t.get("turn", 0)}
     gp = spend(spent, datetime.now().date())
@@ -155,4 +165,4 @@ if __name__ == "__main__":
     assert sum(map(int, USAGE.findall(sample)[-1])) == 115602
     assert price("claude-opus-5-5") == (4, 20, 0.2) and price("claude-opus-4-8") == (5, 25, 0.5) and price("claude-sonnet-5") == (2, 10, 0.2)
     assert round(cost("claude-opus-5-5", {"input_tokens": 1_000_000, "cache_creation_input_tokens": 1_000_000, "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000}, "cache_read_input_tokens": 1_000_000, "output_tokens": 1_000_000}, "standard"), 2) == 32.2
-    print(json.dumps({"agents": out, "gp": round(gp, 2)}))
+    print(json.dumps({"agents": out, "sessions": sessions, "gp": round(gp, 2)}))
