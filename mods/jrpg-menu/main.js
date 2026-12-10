@@ -29,13 +29,16 @@ const STATUS = {
   idle: ["Idle", "#b8b8d8"],
 };
 const ROW = 84;
+const SIDE_ROW = 96;
 const PARTY_ROWS = 6;
 const CMD_ROW = 32;
+const LIST_ROW = 28;
 
 const COMMANDS = [
   ["Agents", null],
   ["Reviews", () => panel("reviews")],
   ["My Work", () => panel("mywork")],
+  ["Tent", "tent"],
   ["New Tab", () => run("tab.new", {})],
   ["Split", () => run("pane.split", { direction: "right" })],
   ["Zoom", () => run("pane.zoom", {})],
@@ -43,15 +46,26 @@ const COMMANDS = [
   ["Config", () => run("app.settings", {})],
 ];
 
+const TIPS = {
+  LV: "Level: 1 + times this session's context was compacted",
+  HP: "Context left / context window, in thousands of tokens",
+  ST: "Status, and time since it last changed\nSleep: idle 30m+. Slow: one turn running 10m+. Confuse: 3+ of the last 8 tool calls failed",
+  Time: "Current time",
+  Steps: "Turns taken by every agent in the party",
+  GP: "Today's spend at API prices, in US dollars, across every Claude session",
+};
 const HEROES = 6;
+const fatal = (m) => !!m && m.hp < m.max / 8;
+const SLEEP_AFTER = 1800000;
+const SLOW_AFTER = 600000;
+const POISON = "#98e070";
 const cast = new Map();
 
 function hero(address) {
   const live = new Set(agents().map((a) => a.address));
   for (const known of cast.keys()) if (!live.has(known)) cast.delete(known);
   if (!cast.has(address)) {
-    let h = 0;
-    for (const ch of address) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const h = Math.floor(Math.random() * HEROES);
     const used = new Set(cast.values());
     const order = Array.from({ length: HEROES }, (_, i) => (h + i) % HEROES);
     cast.set(address, order.find((slot) => !used.has(slot)) ?? order[0]);
@@ -206,7 +220,7 @@ class Bar {
               sfx("move");
               run("tab.select", { id: t.id });
             })
-            .tooltip("Right-click: pull into a split (Shift: below). Middle-click: close")
+            .tooltip(`${t.name}\nRight-click: pull into a split (Shift: below). Middle-click: close`)
             .on_mouse_down("middle", (_e, cx) => {
               cx.stop_propagation();
               sfx("cancel");
@@ -284,12 +298,27 @@ class Menu {
       cx.spawn(async (cx) => {
         try {
           const r = await exec("python3", [`${appHome()}/${HOME}/model.py`], { timeout: 20000 });
-          this.models = JSON.parse(r.stdout || "{}");
+          const d = JSON.parse(r.stdout || "{}");
+          this.models = d.agents ?? {};
+          this.gp = d.gp;
           cx.notify();
         } catch {}
       });
     };
     lookup(cx);
+    const purse = (cx) => {
+      if (checking() || appWindow()?.visible === false) return;
+      cx.spawn(async (cx) => {
+        try {
+          const r = await exec("python3", [`${appHome()}/${HOME}/reviews.py`, "mine"], { timeout: 40000 });
+          const d = JSON.parse(r.stdout || "{}");
+          if (!d.error) this.prs = d.prs ?? [];
+          cx.notify();
+        } catch {}
+      });
+    };
+    purse(cx);
+    cx.timer.every(300000, purse);
     let known = "";
     let ticks = 0;
     cx.timer.every(2000, (cx) => {
@@ -342,12 +371,20 @@ class Menu {
     if (this.col === "party") {
       const a = agents()[this.pi];
       if (!a) return sfx("error");
+      if (this.tent) {
+        if (!this.models[a.address] || a.status === "working") return sfx("error");
+        this.tent = false;
+        this.col = "cmd";
+        setShared(`jrpg-menu.tent.${a.address}`, { lv: this.models[a.address].lv, until: Date.now() + 600000 });
+        return this.leave("done", () => exec("hc", ["send", a.address, "/compact"]));
+      }
       return this.leave("confirm", () =>
         run("agent.focus", { terminal: a.address }),
       );
     }
     const action = this.cmds[this.ci][1];
-    if (action) return this.leave("confirm", action);
+    this.tent = action === "tent";
+    if (action && !this.tent) return this.leave("confirm", action);
     if (!agents().length) return sfx("error");
     this.col = "party";
     this.pi = Math.min(this.pi, agents().length - 1);
@@ -357,6 +394,7 @@ class Menu {
   back() {
     if (this.col === "party") {
       this.col = "cmd";
+      this.tent = false;
       return sfx("cancel");
     }
     this.leave("cancel");
@@ -375,7 +413,27 @@ class Menu {
     cx.notify();
   }
 
-  portrait(a) {
+  ailments(a) {
+    const m = this.models[a.address];
+    const t = this.now.getTime() - (a.since ?? this.now.getTime());
+    const pr = m?.branch && (this.prs ?? []).find((p) => p.branch === m.branch && p.ci === "fail");
+    return {
+      poison: pr ? `Poison: CI is failing on #${pr.number} (${m.branch})` : null,
+      sleep: (a.status === "idle" || a.status === "done") && t > SLEEP_AFTER,
+      slow: a.status === "working" && t > SLOW_AFTER,
+      confuse: (m?.errors ?? 0) >= 3,
+    };
+  }
+
+  portrait(a, ail) {
+    const fx = (name, top, left = 12) => image(`${HOME}/art/fx-${name}.gif`).absolute().left(left).top(top).size(48);
+    return this.pose(a, ail)
+      .when(ail.sleep, (el) => el.child(fx("sleep", -8, 36)))
+      .when(!!ail.poison, (el) => el.child(fx("poison", 18)))
+      .when(ail.confuse, (el) => el.child(fx("confuse", -14)));
+  }
+
+  pose(a, ail) {
     const h = hero(a.address);
     const art = (pose) => image(`${HOME}/art/hero-${h}-${pose}.png`).absolute().left(0).top(0).size(72);
     const stage = div().relative().flex_none().size(72);
@@ -383,25 +441,53 @@ class Menu {
       stage
         .child(art(second).loop("opacity", { from: 7, to: -6, period, easing: "linear" }))
         .child(art(first).loop("opacity", { from: -6, to: 7, period, easing: "linear" }));
+    const tent = shared(`jrpg-menu.tent.${a.address}`);
+    if (tent && (this.models[a.address]?.lv ?? 0) <= tent.lv && Date.now() < tent.until) return stage.child(art("tent"));
     if (a.status === "blocked") return stage.child(art("ko"));
+    if (fatal(this.models[a.address])) return stage.child(art("weak"));
+    if (ail.sleep) return stage.child(art("stand"));
     if (a.status === "done") return swap("stand", "up", 640);
-    if (a.status === "working")
+    if (a.status === "working") {
+      const beat = ail.slow ? 3 : 1;
       return stage
-        .child(art("walk2").loop("opacity", { from: -1000, to: 1000, period: 280, easing: "linear" }))
-        .child(art("walk").loop("opacity", { from: 1000, to: -3000, period: 560, easing: "linear" }))
-        .child(art("walk3").loop("opacity", { from: -3000, to: 1000, period: 560, easing: "linear" }));
+        .child(art("walk2").loop("opacity", { from: -1000, to: 1000, period: 280 * beat, easing: "linear" }))
+        .child(art("walk").loop("opacity", { from: 1000, to: -3000, period: 560 * beat, easing: "linear" }))
+        .child(art("walk3").loop("opacity", { from: -3000, to: 1000, period: 560 * beat, easing: "linear" }));
+    }
     return stage.child(art("stand"));
   }
 
+  stats(a, size, status, time) {
+    const m = this.models[a.address];
+    const label = (t) => txt(t, size, CYAN).w(size * 3);
+    const line = (name, ...values) =>
+      h_flex().id(`${a.address}-${name}`).items_center().tooltip(TIPS[name]).child(label(name)).children(values);
+    const rows = [];
+    if (m) {
+      const max = String(Math.round(m.max / 1000));
+      const width = Math.max(max.length, String(m.lv).length);
+      const num = (v, color) => h_flex().w(size * width).justify_end().child(txt(v, size, color));
+      const color = fatal(m) ? "#f8d858" : WHITE;
+      rows.push(line("LV", num(m.lv)));
+      rows.push(line("HP", num(Math.round(m.hp / 1000), color), txt(`/${max}`, size, color)));
+    }
+    rows.push(line("ST", h_flex().gap(size).child(status).child(time)));
+    return v_flex().pl(size * 2).gap(Math.round(size / 3)).children(rows);
+  }
+
   member(a, i) {
-    const [word, color] = STATUS[a.status] ?? STATUS.idle;
+    const ail = this.ailments(a);
+    let [word, color] = STATUS[a.status] ?? STATUS.idle;
+    if (ail.slow) [word, color] = ["Slow", "#f8a058"];
+    if (ail.sleep) [word, color] = ["Sleep", "#a8a8f8"];
+    const model = this.models[a.address]?.model ?? a.program?.name ?? "Agent";
     const name = a.pane_name || a.title || a.tab_name || a.program?.name;
     let status = txt(word, this.side ? 10 : 12, color);
     if (a.status === "blocked") status = status.loop("opacity", { from: 0.3, to: 1, period: 520 });
     const time = txt(elapsed(a.since, this.now.getTime()), this.side ? 10 : 12);
     const row = h_flex()
       .id(`member-${a.address}`)
-      .h(ROW)
+      .h(this.side ? SIDE_ROW : ROW)
       .pl(this.side ? 30 : 58)
       .pr(this.side ? 4 : 16)
       .gap(this.side ? 10 : 14)
@@ -427,41 +513,29 @@ class Menu {
         const alone = panes().filter((x) => x.tab === here && x.terminal).length < 2;
         pull(alone ? [] : [a.address], "tab", cx);
       })
-      .child(this.portrait(a));
-    if (this.side)
-      return row.child(
-        v_flex()
-          .flex_1()
-          .min_w(0)
-          .gap(8)
-          .overflow_hidden()
-          .child(txt(clip(name, 13), 12))
-          .child(txt(clip(this.models[a.address] ?? a.program?.name ?? "Agent", 16), 10, CYAN))
-          .child(h_flex().gap(10).child(status).child(time)),
-      );
-    return row
+      .child(this.portrait(a, ail));
+    const size = this.side ? 10 : 12;
+    const block = v_flex()
+      .flex_1()
+      .min_w(0)
+      .gap(Math.round(size / 2))
+      .overflow_hidden()
       .child(
-        v_flex()
-          .flex_1()
-          .min_w(0)
-          .gap(8)
-          .overflow_hidden()
-          .child(txt(clip(name, 22), 14))
-          .child(
-            h_flex()
-              .gap(16)
-              .child(txt(clip(this.models[a.address] ?? a.program?.name ?? "Agent", 14), 10, CYAN))
-              .child(txt(clip(a.space_name, 14), 10, DIM)),
-          ),
+        txt(clip(name, this.side ? 15 : 22), size + 2, fatal(this.models[a.address]) ? "#f8d858" : ail.poison ? POISON : WHITE)
+          .id(`${a.address}-name`)
+          .when(!!ail.poison, (el) => el.tooltip(ail.poison)),
       )
-      .child(
-        v_flex()
-          .flex_none()
-          .w(150)
-          .gap(8)
-          .child(h_flex().justify_between().child(txt("ST", 10, CYAN)).child(status))
-          .child(h_flex().justify_between().child(txt("TM", 10, CYAN)).child(time)),
-      );
+      .when(this.side, (el) => el.child(txt(clip(model, 16), 10, CYAN)))
+      .child(this.stats(a, size, status, time));
+    if (this.side) return row.child(block);
+    return row.child(block).child(
+      v_flex()
+        .flex_none()
+        .w(190)
+        .gap(8)
+        .child(txt(clip(model, 16), 10, CYAN))
+        .child(txt(clip(a.space_name, 16), 10, DIM)),
+    );
   }
 
   party(all) {
@@ -473,10 +547,10 @@ class Menu {
       ? v_flex()
           .relative()
           .children(rows)
-          .child(cursor("party-cursor", (this.pi - start) * ROW + (ROW - 20) / 2, this.col === "party" ? "on" : "off", this.side ? 2 : 10))
+          .child(cursor("party-cursor", (this.pi - start) * (this.side ? SIDE_ROW : ROW) + ((this.side ? SIDE_ROW : ROW) - 20) / 2, this.col === "party" ? "on" : "off", this.side ? 2 : 10))
       : div().p(24).child(txt("No agents.", 12, DIM));
     const inner = v_flex().relative().size_full().p(14);
-    if (this.side) return win(inner.id("party-scroll").overflow_y_scrollbar().child(body)).flex_1().min_h(0);
+    if (this.side) return win(inner.id("party-scroll").overflow_y_scrollbar().child(body)).flex_shrink_1().min_h(0);
     return win(inner.overflow_hidden().child(body)).flex_1().min_w(0).h_full();
   }
 
@@ -524,17 +598,39 @@ class Menu {
 
   stat(label, value) {
     return h_flex()
+      .id(`stat-${label}`)
       .justify_between()
       .items_center()
-      .child(txt(label, 10, CYAN))
-      .child(txt(value, 14));
+      .tooltip(TIPS[label])
+      .child(txt(label, 12, CYAN))
+      .child(txt(value, 12));
+  }
+
+  summary(all) {
+    const steps = all.reduce((n, a) => n + (this.models[a.address]?.turns ?? 0), 0);
+    return win(
+      v_flex()
+        .relative()
+        .px(18)
+        .py(14)
+        .gap(10)
+        .child(this.stat("Time", clock(this.now)))
+        .child(this.stat("Steps", steps))
+        .child(this.stat("GP", this.gp == null ? "--" : Math.round(this.gp))),
+    ).flex_none();
   }
 
   render() {
     const all = agents();
-    const space = spaces().find((s) => s.active);
-    const waiting = all.filter((a) => a.status === "blocked").length;
-    if (this.side) return v_flex().id("jrpg-side").size_full().gap(6).child(this.party(all)).child(this.commands());
+    if (this.side)
+      return v_flex()
+        .id("jrpg-side")
+        .size_full()
+        .gap(6)
+        .child(this.party(all))
+        .child(this.summary(all))
+        .child(div().flex_1())
+        .child(this.commands());
     return h_flex()
       .id("jrpg-menu")
       .size_full()
@@ -551,31 +647,8 @@ class Menu {
           .h_full()
           .gap(6)
           .child(this.commands())
-          .child(
-            win(
-              v_flex()
-                .relative()
-                .p(18)
-                .gap(8)
-                .child(txt("Space", 10, CYAN))
-                .child(txt(clip(space?.name ?? "None", 15), 12)),
-            ),
-          )
-          .child(
-            win(
-              v_flex()
-                .relative()
-                .size_full()
-                .p(18)
-                .gap(12)
-                .child(this.stat("Time", clock(this.now)))
-                .child(this.stat("Agents", all.length))
-                .child(this.stat("Tabs", space?.tabs.length ?? 0))
-                .child(this.stat("Waiting", waiting)),
-            )
-              .flex_1()
-              .min_h(0),
-          ),
+          .child(this.summary(all))
+          .child(div().flex_1()),
       );
   }
 }
@@ -628,59 +701,49 @@ class Reviews {
     });
   }
 
-  row(id, url, lines) {
-    return v_flex()
-      .id(id)
-      .w_full()
-      .px(10)
-      .py(8)
-      .gap(5)
-      .cursor_pointer()
-      .rounded(4)
-      .hover((st) => st.bg("#ffffff18"))
-      .on_hover((over) => over && sfx("move"))
-      .on_click((_e, cx) => {
-        sfx("confirm");
-        cx.open_url(url);
-      })
-      .children(lines);
-  }
-
   pr(p) {
     const [label, color] = REVIEW_STATE[p.state];
-    return this.row(`pr-${p.repo}-${p.number}`, p.url, [
-      txt(clip(p.title, 30), 10),
-      h_flex()
-        .gap(10)
-        .child(txt(`#${p.number}`, 10, DIM))
-        .child(txt(clip(p.author, 16), 10, CYAN)),
-      h_flex()
-        .gap(10)
-        .child(txt(`${p.days}d`, 10, p.days >= 7 ? "#f8d870" : WHITE))
-        .child(txt(`+${p.plus}`, 10, "#80f080"))
-        .child(txt(`-${p.minus}`, 10, "#f88870"))
-        .child(txt(p.draft ? "Draft" : label, 10, p.draft ? DIM : color)),
-    ]);
+    return {
+      id: `pr-${p.repo}-${p.number}`,
+      url: p.url,
+      title: p.title,
+      desc: [
+        h_flex()
+          .gap(10)
+          .child(txt(`#${p.number}`, 10, DIM))
+          .child(txt(clip(p.author, 16), 10, CYAN)),
+        h_flex()
+          .gap(10)
+          .child(txt(`${p.days}d`, 10, p.days >= 7 ? "#f8d870" : WHITE))
+          .child(txt(`+${p.plus}`, 10, "#80f080"))
+          .child(txt(`-${p.minus}`, 10, "#f88870"))
+          .child(txt(p.draft ? "Draft" : label, 10, p.draft ? DIM : color)),
+      ],
+    };
   }
 
   myPr(p) {
     const [label, color] = p.draft ? ["Draft", DIM] : MY_STATE[p.state];
     const [ci, ciColor] = CI_STATE[p.ci];
     const who = p.by && !p.draft ? clip(p.by, 14) : p.state === "unreviewed" && !p.draft ? `for ${p.open}` : "";
-    return this.row(`mine-${p.repo}-${p.number}`, p.url, [
-      txt(clip(p.title, 30), 10),
-      h_flex()
-        .gap(10)
-        .child(txt(`#${p.number}`, 10, DIM))
-        .child(txt(`open ${p.open}`, 10, WHITE))
-        .child(txt(ci, 10, ciColor)),
-      h_flex()
-        .gap(10)
-        .child(txt(label, 10, color))
-        .child(txt(who, 10, p.by ? CYAN : color))
-        .child(txt(`+${p.plus}`, 10, "#80f080"))
-        .child(txt(`-${p.minus}`, 10, "#f88870")),
-    ]);
+    return {
+      id: `mine-${p.repo}-${p.number}`,
+      url: p.url,
+      title: p.title,
+      desc: [
+        h_flex()
+          .gap(10)
+          .child(txt(`#${p.number}`, 10, DIM))
+          .child(txt(`open ${p.open}`, 10, WHITE))
+          .child(txt(ci, 10, ciColor)),
+        h_flex()
+          .gap(10)
+          .child(txt(label, 10, color))
+          .child(txt(who, 10, p.by ? CYAN : color))
+          .child(txt(`+${p.plus}`, 10, "#80f080"))
+          .child(txt(`-${p.minus}`, 10, "#f88870")),
+      ],
+    };
   }
 
   render(cx) {
@@ -689,35 +752,66 @@ class Reviews {
       this.seen = asked;
       cx.timer.after(1, (cx) => this.load(cx));
     }
-    const prs = this.data?.prs ?? [];
     const bumps = this.data?.bumps;
+    const items = (this.data?.prs ?? []).map((p) => (this.mine ? this.myPr(p) : this.pr(p)));
+    if (bumps?.count)
+      items.push({
+        id: "pr-bumps",
+        url: bumps.url,
+        title: `${bumps.count} dep bumps`,
+        desc: [txt("Renovate", 10, CYAN), txt(`${bumps.approved} approved`, 10, DIM)],
+      });
+    this.hover = Math.min(this.hover ?? 0, Math.max(0, items.length - 1));
     const head = h_flex()
       .id("reviews-head")
       .justify_between()
       .items_center()
-      .px(10)
-      .pb(8)
+      .px(18)
+      .py(12)
       .cursor_pointer()
       .on_click((_e, cx) => {
         sfx("confirm");
         this.load(cx);
       })
       .child(txt(this.mine ? "My Work" : "Reviews", 14))
-      .child(txt(this.loading ? "..." : String(prs.length + (bumps?.count ? 1 : 0)), 12, CYAN));
-    const body = v_flex().gap(2);
-    if (this.error) body.child(div().p(10).child(txt(clip(this.error, 30), 10, "#f88870")));
-    else if (this.data && !prs.length && !bumps?.count) body.child(div().p(10).child(txt(this.mine ? "No open PRs." : "Nothing to review.", 10, DIM)));
-    body.children(prs.map((p) => (this.mine ? this.myPr(p) : this.pr(p))));
-    if (bumps?.count)
-      body.child(
-        this.row("pr-bumps", bumps.url, [
-          txt(`${bumps.count} dep bumps`, 10),
-          txt(`Renovate · ${bumps.approved} approved`, 10, DIM),
-        ]),
+      .child(txt(this.loading ? "..." : String(items.length), 12, CYAN));
+    let desc;
+    if (this.error) desc = [txt(clip(this.error, 30), 10, "#f88870")];
+    else if (this.data && !items.length) desc = [txt(this.mine ? "No open PRs." : "Nothing to review.", 10, DIM)];
+    else desc = items[this.hover]?.desc ?? [];
+    const rows = items.map((item, i) =>
+      h_flex()
+        .id(item.id)
+        .h(LIST_ROW)
+        .pl(44)
+        .items_center()
+        .cursor_pointer()
+        .on_hover((over, cx) => {
+          if (!over || this.hover === i) return;
+          this.hover = i;
+          sfx("move");
+          cx.notify();
+        })
+        .on_click((_e, cx) => {
+          sfx("confirm");
+          cx.open_url(item.url);
+        })
+        .child(txt(clip(item.title, 28), 10)),
+    );
+    const list = v_flex()
+      .relative()
+      .children(rows)
+      .when(items.length > 0, (el) => el.child(cursor("reviews-cursor", this.hover * LIST_ROW + (LIST_ROW - 20) / 2, "on", 6)));
+    return v_flex()
+      .size_full()
+      .gap(6)
+      .child(win(head).flex_none())
+      .child(win(v_flex().relative().h(58).px(18).py(12).gap(8).children(desc)).flex_none())
+      .child(
+        win(div().relative().size_full().p(10).child(div().id("reviews-scroll").size_full().overflow_y_scrollbar().child(list)))
+          .flex_1()
+          .min_h(0),
       );
-    return win(
-      v_flex().size_full().p(14).child(head).child(div().id("reviews-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(body)),
-    ).size_full();
   }
 }
 

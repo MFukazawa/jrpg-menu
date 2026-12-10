@@ -10,7 +10,7 @@ QUERY = """{search(query:"is:pr is:open review-requested:@me archived:false",typ
 ... on PullRequest{number title url createdAt additions deletions reviewDecision isDraft
 author{login __typename} repository{name}}}}}"""
 MINE = """{viewer{login} search(query:"is:pr is:open author:@me archived:false",type:ISSUE,first:100){nodes{
-... on PullRequest{number title url createdAt additions deletions reviewDecision isDraft repository{name}
+... on PullRequest{number title url createdAt additions deletions reviewDecision isDraft headRefName repository{name}
 reviews(last:100){nodes{state submittedAt author{login __typename}}}
 commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}"""
 STATE = {"APPROVED": "approved", "CHANGES_REQUESTED": "changes"}
@@ -46,6 +46,7 @@ def mine(viewer, nodes, now):
             "state": STATE.get(n["reviewDecision"]) or ("commented" if human else "unreviewed"),
             "by": last["author"]["login"] if last else None,
             "ci": CI.get(rollup.get("state"), "none"),
+            "branch": n.get("headRefName"),
         })
     out.sort(key=lambda p: -p["hours"])
     return {"prs": out}
@@ -100,12 +101,12 @@ if __name__ == "__main__":
     assert sample["prs"][0]["days"] == 8 and sample["prs"][0]["state"] == "approved" and sample["bumps"]["count"] == 1
     sample = mine("me", [
         {"number": 3, "title": "t", "url": "u", "createdAt": "2026-12-08T18:00:00Z", "additions": 1, "deletions": 1,
-         "reviewDecision": "REVIEW_REQUIRED", "isDraft": False, "repository": {"name": "r"},
+         "reviewDecision": "REVIEW_REQUIRED", "isDraft": False, "headRefName": "fix/x", "repository": {"name": "r"},
          "reviews": {"nodes": [{"state": "COMMENTED", "author": {"login": "me", "__typename": "User"}},
                                {"state": "COMMENTED", "author": {"login": "devin", "__typename": "Bot"}}]},
          "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}},
     ], now)
-    assert sample["prs"][0]["state"] == "unreviewed" and sample["prs"][0]["open"] == "6h" and sample["prs"][0]["ci"] == "fail"
+    assert sample["prs"][0]["state"] == "unreviewed" and sample["prs"][0]["open"] == "6h" and sample["prs"][0]["ci"] == "fail" and sample["prs"][0]["branch"] == "fix/x"
     kind = sys.argv[1] if len(sys.argv) > 1 else "review"
     out = subprocess.run([gh(), "api", "graphql", "-f", f"query={MINE if kind == 'mine' else QUERY}"], capture_output=True, text=True, timeout=30)
     if out.returncode:

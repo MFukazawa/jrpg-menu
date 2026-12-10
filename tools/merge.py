@@ -26,7 +26,9 @@ if __name__ == "__main__":
         save(dest, keys)
     elif mode == "sounds":
         settings = load(sys.argv[2])
-        settings.setdefault("sounds", {})["done"] = "mods/jrpg-menu/sfx/done.mp3"
+        sounds = settings.setdefault("sounds", {})
+        for name in ("done", "blocked"):
+            sounds[name] = f"mods/jrpg-menu/sfx/{name}.mp3"
         save(sys.argv[2], settings)
     else:
         sys.exit(f"unknown mode: {mode}")

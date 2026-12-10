@@ -18,7 +18,7 @@ for arg in "$@"; do
       ;;
     --sounds)
       python3 "$REPO/tools/merge.py" sounds "$DEST/settings.json"
-      echo "Herdr's agent-finished sound set to mods/jrpg-menu/sfx/done.mp3"
+      echo "Herdr's agent-finished and agent-blocked sounds set to mods/jrpg-menu/sfx/{done,blocked}.mp3"
       ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac

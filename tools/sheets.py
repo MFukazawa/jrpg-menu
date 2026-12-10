@@ -7,8 +7,12 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 ART = ROOT / "mods" / "jrpg-menu" / "art"
 CANVAS, SCALE, SLOTS = 24, 6, 6
-STANDARD = {"stand": 10, "up": 15, "walk": 18, "walk2": 19, "walk3": 20, "ko": 40}
-LAYOUTS = {45: STANDARD, 47: STANDARD, 60: {"stand": 12, "up": 17, "walk": 21, "walk2": 22, "walk3": 23, "ko": 52}}
+STANDARD = {"stand": 10, "up": 15, "walk": 18, "walk2": 19, "walk3": 20, "ko": 40, "weak": 34, "tent": 21}
+LAYOUTS = {
+    45: STANDARD,
+    47: {**STANDARD, "weak": 36},
+    60: {"stand": 12, "up": 17, "walk": 21, "walk2": 22, "walk3": 23, "ko": 52, "weak": 49, "tent": 24},
+}
 WALK = ("walk", "walk2", "walk3")
 
 
@@ -68,7 +72,7 @@ if __name__ == "__main__":
         floor = max(found[layout[pose]][3] for pose in WALK)
         for pose, index in layout.items():
             box = found[index]
-            anchor = (box[0] + box[2]) / 2 if pose == "ko" else head(im, bg, box)
+            anchor = (box[0] + box[2]) / 2 if pose in ("ko", "tent") else head(im, bg, box)
             cut(im, bg, box, anchor, floor if pose in WALK else box[3]).save(ART / f"hero-{slot}-{pose}.png")
         (ART / f"hero-{slot}.custom").touch()
         print(f"slot {slot}: {path.stem.split(' - ')[-1]}", file=sys.stderr)

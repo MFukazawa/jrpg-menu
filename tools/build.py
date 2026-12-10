@@ -25,6 +25,7 @@ SOUNDS = {
     "cancel": (0.3, [(0.0, 660, 0.03, 0.45, "soft"), (0.06, 440, 0.06, 0.45, "soft")]),
     "error": (0.4, [(0.0, 147, 0.035, 0.4, "buzz"), (0.11, 147, 0.06, 0.4, "buzz")]),
     "done": (0.9, [(0.0, 784, 0.05, 0.35, "bell"), (0.1, 988, 0.05, 0.35, "bell"), (0.2, 1175, 0.05, 0.35, "bell"), (0.3, 1568, 0.2, 0.4, "bell")]),
+    "blocked": (0.7, [(0.0, 1568, 0.08, 0.4, "bell"), (0.18, 1568, 0.12, 0.4, "bell")]),
     "open": (0.45, [(0.0, 880, 0.03, 0.35, "bell"), (0.05, 1320, 0.03, 0.35, "bell"), (0.1, 1760, 0.09, 0.4, "bell")]),
 }
 ECHO = (0.085, 0.28)
@@ -76,6 +77,20 @@ ARMS_UP = {
     12: "..KKCCCCCCCCKK..",
     13: "....KCCDDCCK....",
 }
+TENT = [
+    ".......KK.......",
+    "......KCCK......",
+    ".....KCCCCK.....",
+    "....KCCDCCCK....",
+    "....KCCDCCCK....",
+    "...KCCCDCCCCK...",
+    "...KCCCDCCCCK...",
+    "..KCCCKDKCCCCK..",
+    "..KCCKKDKKCCCK..",
+    ".KCCCKKDKKCCCCK.",
+    ".KCCKKKDKKKCCCK.",
+    "KKKKKKKKKKKKKKKK",
+]
 SKIN, OUTLINE = "#f8c8a0", "#181830"
 HEROES = [
     ("#58c878", "#d84848", "#882828", "#704020"),
@@ -129,8 +144,32 @@ def heroes():
             continue
         colors = {"K": OUTLINE, "H": hair, "S": SKIN, "E": OUTLINE, "C": cloth, "D": shade, "B": boots}
         step = STAND[1:] + ["." * len(STAND[0])]
-        for pose, rows in (("stand", STAND), ("up", up), ("ko", ko), ("walk", STAND), ("walk2", step), ("walk3", STAND)):
+        weak = STAND[:14] + STAND[17:]
+        for pose, rows in (("stand", STAND), ("up", up), ("ko", ko), ("weak", weak), ("tent", TENT), ("walk", STAND), ("walk2", step), ("walk3", STAND)):
             png(out / f"hero-{i}-{pose}.png", rows, colors)
+
+
+EFFECTS = {"sleep": (79, 3, 300), "poison": (31, 5, 110), "confuse": (15, 3, 160)}
+
+
+def effects():
+    from PIL import Image
+
+    out = MOD / "art"
+    for old in out.glob("hero-*-poison.png"):
+        old.unlink()
+    sheet = next(ROOT.glob("sheets/*Status Effects*.png"), None)
+    if not sheet:
+        return
+    im = Image.open(sheet).convert("RGBA")
+    bg = im.getpixel((0, 0))
+    for name, (top, count, ms) in EFFECTS.items():
+        frames = []
+        for i in range(count):
+            cell = im.crop((16 + 16 * i, top, 32 + 16 * i, top + 16))
+            cell.putdata([(0, 0, 0, 0) if p == bg else p for p in cell.getdata()])
+            frames.append(cell.resize((96, 96), Image.NEAREST))
+        frames[0].save(out / f"fx-{name}.gif", save_all=True, append_images=frames[1:], duration=ms, loop=0, disposal=2)
 
 
 def render(length, notes):
@@ -158,8 +197,8 @@ def sounds():
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         for name, (length, notes) in SOUNDS.items():
-            wav = ROOT / "sounds" / f"{name}.wav"
-            if not wav.exists():
+            wav = next(iter(sorted((ROOT / "sounds").glob(f"{name}.*"))), None)
+            if not wav:
                 samples = render(length, notes)
                 wav = Path(tmp) / f"{name}.wav"
                 with wave.open(str(wav), "wb") as w:
@@ -229,9 +268,10 @@ if __name__ == "__main__":
     sounds()
     cursor()
     heroes()
+    effects()
     preview()
     made = sorted(p.name for p in (MOD / "sfx").glob("*.mp3"))
     assert made == sorted(f"{n}.mp3" for n in SOUNDS), made
     assert (MOD / "art" / "cursor.png").stat().st_size > 0
-    assert len(list((MOD / "art").glob("hero-*.png"))) == 36
+    assert len(list((MOD / "art").glob("hero-*.png"))) == 48
     print("built:", ", ".join(made), "cursor.png, jrpg-menu.svg", file=sys.stderr)
